@@ -80,7 +80,7 @@
         headjack-fmt = craneLib.cargoFmt buildArgs;
         headjack-nextest = craneLib.cargoNextest (buildArgs
           // {
-            cargoNextestExtraArgs = "--no-tests=warn";
+            cargoNextestExtraArgs = "--no-tests=fail";
           });
 
         headjack-deny = craneLib.mkCargoDerivation (buildArgs
