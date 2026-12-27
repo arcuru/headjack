@@ -107,12 +107,7 @@ impl<'a> Tags<'a> {
 
     /// Get a value from a key.
     pub fn get_value(&self, key: &str) -> Option<String> {
-        for tag in &self.tags {
-            if tag.starts_with(&format!("{}=", key)) {
-                return Some(tag.split('=').nth(1)?.to_string());
-            }
-        }
-        None
+        find_tag_value(&self.tags, key).map(str::to_owned)
     }
 
     /// Add a key-value tag to the room.
@@ -162,19 +157,28 @@ impl<'a> Tags<'a> {
 
     /// Get the KV pairs.
     pub fn get_kvs(&self) -> HashMap<String, String> {
-        let mut kvs = HashMap::new();
-        for tag in &self.tags {
-            if let Some((key, value)) = tag.split_once('=') {
-                kvs.insert(key.to_string(), value.to_string());
-            }
-        }
-        kvs
+        collect_tag_kvs(&self.tags)
     }
 
     /// Check if the tags will need to be synced.
     pub fn is_dirty(&self) -> bool {
         self.dirty
     }
+}
+
+fn find_tag_value<'a>(tags: &'a [String], key: &str) -> Option<&'a str> {
+    tags.iter()
+        .find_map(|tag| tag.strip_prefix(key)?.strip_prefix('='))
+}
+
+fn collect_tag_kvs(tags: &[String]) -> HashMap<String, String> {
+    let mut kvs = HashMap::new();
+    for tag in tags {
+        if let Some((key, value)) = tag.split_once('=') {
+            kvs.insert(key.to_string(), value.to_string());
+        }
+    }
+    kvs
 }
 
 // Implement the drop trait on Tags, which syncs the existing tags with the server
@@ -190,5 +194,44 @@ impl<'a> Drop for Tags<'a> {
                 replace_tags(&room, &namespace, &tags).await;
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{collect_tag_kvs, find_tag_value};
+
+    #[test]
+    fn tag_values_round_trip_with_embedded_equals() {
+        let cases = [
+            ("url_suffix", "other"),
+            ("url", "x?a=b"),
+            ("empty", ""),
+            ("greeting", "こんにちは"),
+            ("delimiter", "==a=="),
+        ];
+        let mut tags = vec!["url".to_owned()];
+        tags.extend(cases.iter().map(|(key, value)| format!("{key}={value}")));
+
+        let kvs = collect_tag_kvs(&tags);
+        for (key, value) in cases {
+            let found = find_tag_value(&tags, key);
+            assert_eq!(found, Some(value), "tag key {key}");
+            assert_eq!(found, kvs.get(key).map(String::as_str), "tag key {key}");
+        }
+        assert_eq!(find_tag_value(&tags, "ur"), None);
+        assert_eq!(find_tag_value(&tags, "missing"), None);
+    }
+
+    #[test]
+    fn tag_lookup_preserves_literal_keys_and_duplicate_order() {
+        let tags = ["url=first", "url=last", "literal=key=value"].map(str::to_owned);
+
+        assert_eq!(find_tag_value(&tags, "url"), Some("first"));
+        assert_eq!(
+            collect_tag_kvs(&tags).get("url").map(String::as_str),
+            Some("last")
+        );
+        assert_eq!(find_tag_value(&tags, "literal=key"), Some("value"));
     }
 }
