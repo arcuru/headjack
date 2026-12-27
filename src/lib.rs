@@ -134,7 +134,7 @@ pub struct Bot {
     config: BotConfig,
 
     /// The current sync token.
-    sync_token: Option<String>,
+    sync_token: Mutex<Option<String>>,
 
     /// The matrix client.
     client: Client,
@@ -195,7 +195,7 @@ impl BotConfig {
 
         Ok(Bot {
             config: self,
-            sync_token,
+            sync_token: Mutex::new(sync_token),
             client,
             state,
             session_file,
@@ -209,18 +209,23 @@ impl Bot {
         &self.session_file
     }
 
+    async fn sync_settings(&self) -> SyncSettings {
+        let filter = FilterDefinition::with_lazy_loading();
+        let settings = SyncSettings::default().filter(filter.into());
+        let token = self.sync_token.lock().await.clone();
+
+        match token {
+            Some(token) => settings.token(token),
+            None => settings,
+        }
+    }
+
     /// Perform a single sync against the homeserver.
     /// Returns the next_batch token on success.
     pub async fn sync_once(&mut self) -> anyhow::Result<String> {
-        let filter = FilterDefinition::with_lazy_loading();
-        let mut sync_settings = SyncSettings::default().filter(filter.into());
-
-        if let Some(sync_token) = &self.sync_token {
-            sync_settings = sync_settings.token(sync_token);
-        }
-
-        let response = self.client.sync_once(sync_settings).await?;
-        self.sync_token = Some(response.next_batch.clone());
+        let response = self.client.sync_once(self.sync_settings().await).await?;
+        // Unlike the loop, sync_once advances its in-memory cursor even if saving fails.
+        *self.sync_token.get_mut() = Some(response.next_batch.clone());
         persist_sync_token(self.session_file(), response.next_batch.clone()).await?;
         Ok(response.next_batch)
     }
@@ -514,35 +519,17 @@ impl Bot {
 
     /// Inner sync loop used by both `run` and `run_with_retry`.
     async fn run_sync_loop(&self) -> anyhow::Result<()> {
-        let filter = FilterDefinition::with_lazy_loading();
-        let mut sync_settings = SyncSettings::default().filter(filter.into());
-
-        if let Some(sync_token) = &self.sync_token {
-            sync_settings = sync_settings.token(sync_token);
-        }
-
         self.client
-            .sync_with_result_callback(sync_settings, |sync_result| async move {
-                let response = sync_result?;
-
-                self.persist_sync_token(response.next_batch)
+            .sync_with_result_callback(self.sync_settings().await, |sync_result| async move {
+                let token = sync_result?.next_batch;
+                persist_sync_token(self.session_file(), token.clone())
                     .await
                     .map_err(|err| Error::UnknownError(err.into()))?;
+                *self.sync_token.lock().await = Some(token);
 
                 Ok(LoopCtrl::Continue)
             })
             .await?;
-
-        Ok(())
-    }
-
-    async fn persist_sync_token(&self, sync_token: String) -> anyhow::Result<()> {
-        let serialized_session = fs::read_to_string(self.session_file()).await?;
-        let mut full_session: FullSession = serde_json::from_str(&serialized_session)?;
-
-        full_session.sync_token = Some(sync_token);
-        let serialized_session = serde_json::to_string(&full_session)?;
-        fs::write(self.session_file(), serialized_session).await?;
 
         Ok(())
     }
