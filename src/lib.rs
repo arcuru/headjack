@@ -19,12 +19,15 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::fs;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, OnceCell};
 use tokio::time::sleep;
 use tracing::{error, info, warn};
 
 mod utils;
 pub use utils::*;
+
+#[cfg(test)]
+mod help_tests;
 
 // Re-export key types for consumers
 pub use matrix_sdk::event_handler::{self, SyncEvent};
@@ -142,6 +145,8 @@ pub struct Bot {
     /// Help text and command state, shared with handler closures.
     state: Arc<Mutex<State>>,
 
+    help_installed: OnceCell<()>,
+
     /// Path to the session file on disk.
     session_file: PathBuf,
 }
@@ -198,6 +203,7 @@ impl BotConfig {
             sync_token,
             client,
             state,
+            help_installed: OnceCell::new(),
             session_file,
         })
     }
@@ -237,6 +243,14 @@ impl Bot {
             }
         }
         Ok(())
+    }
+
+    async fn ensure_help_command(&self) {
+        // Registration can wait on the help-state lock. Mark it installed only
+        // after both the entry and SDK handler have been added.
+        self.help_installed
+            .get_or_init(|| self.register_help_command())
+            .await;
     }
 
     /// Create the help command
@@ -486,13 +500,13 @@ impl Bot {
     /// Run the bot's sync loop continuously.
     /// Returns on the first sync error.
     pub async fn run(&self) -> anyhow::Result<()> {
-        self.register_help_command().await;
+        self.ensure_help_command().await;
         self.run_sync_loop().await
     }
 
     /// Run the bot's sync loop with automatic retry on errors.
     pub async fn run_with_retry(&self, retry_config: RetryConfig) -> anyhow::Result<()> {
-        self.register_help_command().await;
+        self.ensure_help_command().await;
 
         let mut retries = 0;
         loop {
