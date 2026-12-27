@@ -411,13 +411,16 @@ impl Bot {
                 let MessageType::Text(text_content) = &event.content.msgtype.clone() else {
                     return;
                 };
-                if !is_allowed(allow_list, event.sender.as_str(), &username) {
+                let Some(body) = routed_text_body(
+                    allow_list,
+                    event.sender.as_str(),
+                    &username,
+                    &text_content.body,
+                    &command_prefix,
+                    None,
+                ) else {
                     return;
-                }
-                let body = text_content.body.trim_start();
-                if is_command(&command_prefix, body) {
-                    return;
-                }
+                };
                 if let Err(e) =
                     callback(event.sender.clone(), body.to_string(), room, event.clone()).await
                 {
@@ -466,18 +469,18 @@ impl Bot {
                 let MessageType::Text(_) = event.content.msgtype else {
                     return;
                 };
-                let text_content = event.content.body();
-                if !is_allowed(allow_list, event.sender.as_str(), &username) {
+                let Some(body) = routed_text_body(
+                    allow_list,
+                    event.sender.as_str(),
+                    &username,
+                    event.content.body(),
+                    &command_prefix,
+                    Some(&command),
+                ) else {
                     return;
-                }
-                let body = text_content.trim_start();
-                if let Some(input_command) = get_command(&command_prefix, body) {
-                    if input_command == command {
-                        if let Err(e) = callback(event.sender.clone(), body.to_string(), room).await
-                        {
-                            error!("Error running command: {} - {:?}", command, e);
-                        }
-                    }
+                };
+                if let Err(e) = callback(event.sender.clone(), body.to_string(), room).await {
+                    error!("Error running command: {} - {:?}", command, e);
                 }
             },
         );
@@ -580,6 +583,27 @@ impl Bot {
             format!("{} ", prefix)
         }
     }
+}
+
+// Called after the event guards. No command name means plain-text routing.
+fn routed_text_body<'a>(
+    allow_list: Option<String>,
+    sender: &str,
+    username: &str,
+    body: &'a str,
+    command_prefix: &str,
+    command: Option<&str>,
+) -> Option<&'a str> {
+    if !is_allowed(allow_list, sender, username) {
+        return None;
+    }
+
+    let body = body.trim_start();
+    let matches = match command {
+        Some(command) => get_command(command_prefix, body) == Some(command),
+        None => !is_command(command_prefix, body),
+    };
+    matches.then_some(body)
 }
 
 /// Verify if the sender is on the allow_list
@@ -744,5 +768,67 @@ async fn is_room_too_large(room: &Room, room_size_limit: Option<usize>) -> bool 
         }
     } else {
         false
+    }
+}
+
+#[cfg(test)]
+mod routing_tests {
+    use super::routed_text_body;
+
+    const BOT: &str = "@bot:example.invalid";
+    const ALICE: &str = "@alice:example.invalid";
+    const ALLOW_LIST: &str = r"^@(alice|bot):example\.invalid$";
+    const PREFIX: &str = "!bot ";
+
+    #[test]
+    fn rejects_disallowed_senders_on_both_routes() {
+        for (label, sender, allow_list) in [
+            ("self even when listed", BOT, Some(ALLOW_LIST)),
+            ("no list", ALICE, None),
+            ("unmatched", "@other:example.invalid", Some(ALLOW_LIST)),
+        ] {
+            for (body, command) in [("hello", None), ("!bot echo hello", Some("echo"))] {
+                assert_eq!(
+                    routed_text_body(
+                        allow_list.map(str::to_owned),
+                        sender,
+                        BOT,
+                        body,
+                        PREFIX,
+                        command
+                    ),
+                    None,
+                    "{label}, command: {command:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn routes_plain_text_and_exact_commands_separately() {
+        for (input, plain, echo) in [
+            (" \thello world  ", Some("hello world  "), None),
+            (
+                "\t !bot echo hello world  ",
+                None,
+                Some("!bot echo hello world  "),
+            ),
+            ("!bot echoing hello", None, None),
+        ] {
+            for (command, expected) in [(None, plain), (Some("echo"), echo)] {
+                assert_eq!(
+                    routed_text_body(
+                        Some(ALLOW_LIST.to_owned()),
+                        ALICE,
+                        BOT,
+                        input,
+                        PREFIX,
+                        command
+                    ),
+                    expected,
+                    "input: {input:?}, command: {command:?}"
+                );
+            }
+        }
     }
 }
