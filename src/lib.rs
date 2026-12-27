@@ -1,3 +1,4 @@
+use anyhow::{Context, ensure};
 use matrix_sdk::RoomMemberships;
 use matrix_sdk::RoomState;
 use matrix_sdk::event_handler::{EventHandler, EventHandlerHandle};
@@ -165,22 +166,33 @@ impl BotConfig {
         }
     }
 
-    /// Get the session file path.
-    fn session_file(&self) -> PathBuf {
-        self.state_dir().join("session")
-    }
-
     /// Login to the Matrix server and return a connected `Bot`.
     pub async fn login(self) -> anyhow::Result<Bot> {
         let state_dir = self.state_dir();
-        let session_file = self.session_file();
+        let session_file = state_dir.join("session");
 
         let (client, sync_token) = if session_file.exists() {
             restore_session(&session_file).await?
         } else {
+            // An empty configured path puts the session in the current directory.
+            let parent = if state_dir.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                state_dir.as_path()
+            };
+            let metadata = fs::metadata(parent).await.with_context(|| {
+                format!(
+                    "Cannot access session directory '{}'; create it if missing or set BotConfig::state_dir to an existing directory",
+                    parent.display()
+                )
+            })?;
+            ensure!(
+                metadata.is_dir(),
+                "Session parent '{}' is not a directory; set BotConfig::state_dir to an existing directory",
+                parent.display()
+            );
             (
                 do_login(
-                    &state_dir,
                     &session_file,
                     &self.login.homeserver_url,
                     &self.login.username,
@@ -651,7 +663,6 @@ async fn restore_session(session_file: &Path) -> anyhow::Result<(Client, Option<
 
 /// Login with a new device.
 async fn do_login(
-    state_dir: &Path,
     session_file: &Path,
     homeserver_url: &str,
     username: &str,
@@ -659,7 +670,7 @@ async fn do_login(
 ) -> anyhow::Result<Client> {
     info!("No previous session found, logging in…");
 
-    let (client, client_session) = build_client(state_dir, homeserver_url.to_owned()).await?;
+    let (client, client_session) = build_client(homeserver_url.to_owned()).await?;
     let matrix_auth = client.matrix_auth();
 
     let password = match password {
@@ -705,10 +716,7 @@ async fn do_login(
 }
 
 /// Build a new client.
-async fn build_client(
-    _state_dir: &Path,
-    homeserver: String,
-) -> anyhow::Result<(Client, ClientSession)> {
+async fn build_client(homeserver: String) -> anyhow::Result<(Client, ClientSession)> {
     match Client::builder().homeserver_url(&homeserver).build().await {
         Ok(client) => Ok((
             client,
