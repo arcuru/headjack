@@ -20,6 +20,22 @@ pub async fn get_tags(room: &Room, namespace: &str) -> Vec<String> {
     all_tags
 }
 
+// Use the same separator as add_tag and remove_tag; an empty prefix keeps raw keys intact.
+async fn get_namespaced_tags(room: &Room, namespace: &str) -> Vec<String> {
+    let prefix = if namespace.is_empty() {
+        String::new()
+    } else {
+        format!("{namespace}.")
+    };
+    room.tags()
+        .await
+        .unwrap_or_default()
+        .unwrap_or_default()
+        .into_keys()
+        .filter_map(|tag| tag.as_ref().strip_prefix(&prefix).map(str::to_owned))
+        .collect()
+}
+
 /// Adds a single tag to the room.
 pub async fn add_tag(room: &Room, namespace: &str, tag: &str) -> Result<(), matrix_sdk::Error> {
     if !namespace.is_empty() {
@@ -46,7 +62,7 @@ pub async fn remove_tag(room: &Room, namespace: &str, tag: &str) -> Result<(), m
 /// Set the tags for a room using a namespace.
 /// These tags will replace any existing tags in the same namespace.
 pub async fn replace_tags(room: &Room, namespace: &str, tags: &[String]) {
-    let mut existing_tags = get_tags(room, namespace).await;
+    let mut existing_tags = get_namespaced_tags(room, namespace).await;
     // Remove tags that are in both the existing tags and the new tags.
     let mut tags = tags.to_owned();
     existing_tags.retain(|tag| !tags.contains(tag));
@@ -89,7 +105,7 @@ impl<'a> Tags<'a> {
     ///
     /// The namespace is supposed to be in the form of `tld.domain`, and tags will be stored in `tld.domain.tag`.
     pub async fn new(room: &'a Room, namespace: &str) -> Self {
-        let tags = get_tags(room, namespace).await;
+        let tags = get_namespaced_tags(room, namespace).await;
         Self {
             namespace: namespace.to_string(),
             tags,
