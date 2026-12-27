@@ -1,3 +1,76 @@
+//! A framework for writing Matrix bots with `matrix-sdk`.
+//!
+//! # Your first bot
+//!
+//! In your bot project, add `headjack`, `anyhow`, and `tokio` (with `macros` and
+//! `rt-multi-thread`). Add `matrix-sdk` 0.16 with default features disabled for
+//! the message type used below. Headjack does not enable end-to-end encryption
+//! or configure a SQLite store; try this in an unencrypted room.
+//!
+//! Replace the example homeserver, account names, and path before running.
+//! Create a dedicated, writable state directory that only the bot's OS user
+//! can access. Headjack does not create the directory. It saves login
+//! credentials in the `session` file and restores that session on later starts
+//! instead of logging in again. If `state_dir` is `None`, the directory is the
+//! system state directory (on Linux, `$XDG_STATE_HOME` or `~/.local/state`)
+//! plus the bot's `name`, or its login `username` if no name is set.
+//!
+//! Use a valid regex matching the full Matrix user ID of a separate account
+//! that will invite and command the bot. Headjack's text and invite helpers
+//! ignore the bot's own messages and invites, and `allow_list: None` denies
+//! everyone. Generic SDK handlers registered with [`Bot::add_event_handler`]
+//! do not apply this filter.
+//!
+//! From the allowed account, send `!echo say hello` in the joined room. The
+//! default prefix is `!` followed by the bot name (or login username) and a
+//! space. The callback gets the sender, the full message body with leading
+//! whitespace removed (including the prefix and command, not just `hello`),
+//! and the room. Login, initial sync, and sync-loop errors propagate to `main`;
+//! a failed reply is reported separately and the callback returns `Err(())`.
+//!
+//! ```no_run
+//! use headjack::{BotConfig, Login};
+//! use matrix_sdk::ruma::events::room::message::RoomMessageEventContent;
+//!
+//! #[tokio::main]
+//! async fn main() -> anyhow::Result<()> {
+//!     let mut bot = BotConfig {
+//!         login: Login {
+//!             homeserver_url: "https://matrix.example.org".into(),
+//!             username: "example-bot".into(),
+//!             password: None, // Prompt on first login; input is not hidden.
+//!         },
+//!         name: Some("echo".into()),
+//!         allow_list: Some(r"^@alice:example\.org$".into()),
+//!         state_dir: Some("/path/to/private/echo-state".into()),
+//!         command_prefix: None,
+//!         room_size_limit: None,
+//!     }
+//!     .login()
+//!     .await?;
+//!
+//!     bot.join_rooms(); // Opt in to joining invitations from allowed senders.
+//!     // Sync before registering commands so they don't handle the initial batch.
+//!     // Omit this step if you want commands active from the first batch in run().
+//!     bot.sync_once().await?;
+//!
+//!     bot.register_text_command(
+//!         "say",
+//!         Some("<text>".into()),
+//!         Some("Echo the full command message".into()),
+//!         |_sender, body, room| async move {
+//!             room.send(RoomMessageEventContent::text_plain(format!("Received: {body}")))
+//!                 .await
+//!                 .map_err(|error| eprintln!("Could not send reply: {error}"))?;
+//!             Ok(())
+//!         },
+//!     )
+//!     .await;
+//!
+//!     bot.run().await
+//! }
+//! ```
+
 use matrix_sdk::RoomMemberships;
 use matrix_sdk::RoomState;
 use matrix_sdk::event_handler::{EventHandler, EventHandlerHandle};

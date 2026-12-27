@@ -5,11 +5,12 @@ Jack into [Matrix](https://matrix.org/)
 This is a Matrix bot framework for Rust.
 It wraps the matrix-rust-sdk to provide an easier interface for writing bots in Rust, and handles most of the stuff you'd need to write yourself if you were to write your own bot.
 
+## Your first bot
+
+Start with the [compile-checked first bot](src/lib.rs#L3) in the crate documentation. It shows how to log in, allow a sender, and register a command.
+
 ## Repository
 
-**Mirrored on [GitHub](https://github.com/arcuru/headjack) and [Codeberg](https://codeberg.org/arcuru/headjack). GitHub is the official repo, but use either repo to contribute. Issues can't be synced so there may be some duplicates.**
+The official repository for issues and contributions is [arcuru/headjack on GitHub](https://github.com/arcuru/headjack).
 
-## Project using this
-
-- [chaz](https://github.com/arcuru/chaz): Connect Matrix with any LLM service.
-- [pokem](https://github.com/arcuru/pokem): Send notifications using HTTP requests, or a CLI app.
+Chaz used Headjack in the past. Current Chaz and Pokem use `matrix-sdk` directly, so neither is a current Headjack example.
