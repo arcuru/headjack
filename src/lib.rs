@@ -1,4 +1,3 @@
-use matrix_sdk::RoomMemberships;
 use matrix_sdk::RoomState;
 use matrix_sdk::event_handler::{EventHandler, EventHandlerHandle};
 use matrix_sdk::ruma::OwnedUserId;
@@ -21,8 +20,9 @@ use std::time::Duration;
 use tokio::fs;
 use tokio::sync::Mutex;
 use tokio::time::sleep;
-use tracing::{error, info, warn};
+use tracing::{error, info};
 
+mod invite;
 mod utils;
 pub use utils::*;
 
@@ -283,56 +283,12 @@ impl Bot {
     /// Adds a callback to join rooms we've been invited to.
     /// Ignores invites from anyone who is not on the allow_list.
     pub fn join_rooms(&self) {
-        let allow_list = self.config.allow_list.clone();
-        let username = self.full_name();
-        let room_size_limit = self.config.room_size_limit;
-        self.client.add_event_handler(
-            move |room_member: StrippedRoomMemberEvent, client: Client, room: Room| async move {
-                if room_member.state_key != client.user_id().unwrap() {
-                    return;
-                }
-                if !is_allowed(allow_list, room_member.sender.as_str(), &username) {
-                    return;
-                }
-                info!("Received stripped room member event: {:?}", room_member);
-
-                tokio::spawn(async move {
-                    info!("Autojoining room {}", room.room_id());
-                    let mut delay = 2;
-
-                    while let Err(err) = room.join().await {
-                        warn!(
-                            "Failed to join room {} ({err:?}), retrying in {delay}s",
-                            room.room_id()
-                        );
-
-                        sleep(Duration::from_secs(delay)).await;
-                        delay *= 2;
-
-                        if delay > 3600 {
-                            error!("Can't join room {} ({err:?})", room.room_id());
-                            break;
-                        }
-                    }
-                    if is_room_too_large(&room, room_size_limit).await {
-                        warn!(
-                            "Room {} has too many members, refusing to join",
-                            room.room_id()
-                        );
-                        if let Err(e) = room.leave().await {
-                            error!("Error leaving room: {:?}", e);
-                        }
-                        return;
-                    }
-                    info!("Successfully joined room {}", room.room_id());
-                });
-            },
-        );
+        self.join_rooms_callback(None::<fn(Room) -> std::future::Ready<Result<(), ()>>>);
     }
 
     /// Adds a callback to join rooms we've been invited to.
     /// Ignores invites from anyone who is not on the allow_list.
-    /// Calls the callback each time a room is joined.
+    /// Calls the callback after a successful join if the room is not over the size limit.
     pub fn join_rooms_callback<F, Fut>(&self, callback: Option<F>)
     where
         F: FnOnce(Room) -> Fut + Send + 'static + Clone + Sync,
@@ -351,41 +307,12 @@ impl Bot {
                 }
                 info!("Received stripped room member event: {:?}", room_member);
 
-                tokio::spawn(async move {
-                    info!("Autojoining room {}", room.room_id());
-                    let mut delay = 2;
-
-                    while let Err(err) = room.join().await {
-                        warn!(
-                            "Failed to join room {} ({err:?}), retrying in {delay}s",
-                            room.room_id()
-                        );
-
-                        sleep(Duration::from_secs(delay)).await;
-                        delay *= 2;
-
-                        if delay > 3600 {
-                            error!("Can't join room {} ({err:?})", room.room_id());
-                            break;
-                        }
-                    }
-                    if is_room_too_large(&room, room_size_limit).await {
-                        warn!(
-                            "Room {} has too many members, refusing to join",
-                            room.room_id()
-                        );
-                        if let Err(e) = room.leave().await {
-                            error!("Error leaving room: {:?}", e);
-                        }
-                        return;
-                    }
-                    info!("Successfully joined room {}", room.room_id());
-                    if let Some(callback) = callback {
-                        if let Err(e) = callback(room).await {
-                            error!("Error joining room: {:?}", e)
-                        }
-                    }
-                });
+                tokio::spawn(invite::join_invited_room(
+                    room,
+                    room_size_limit,
+                    callback,
+                    sleep,
+                ));
             },
         );
     }
@@ -732,17 +659,4 @@ async fn persist_sync_token(session_file: &Path, sync_token: String) -> anyhow::
     fs::write(session_file, serialized_session).await?;
 
     Ok(())
-}
-
-/// Check if the room exceeds the size limit
-async fn is_room_too_large(room: &Room, room_size_limit: Option<usize>) -> bool {
-    if let Some(room_size_limit) = room_size_limit {
-        if let Ok(members) = room.members(RoomMemberships::ACTIVE).await {
-            members.len() > room_size_limit
-        } else {
-            false
-        }
-    } else {
-        false
-    }
 }
