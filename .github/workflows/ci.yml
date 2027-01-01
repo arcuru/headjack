@@ -21,7 +21,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup Nix
-        uses: arcuru/actions/.github/actions/setup-nix@3cee03dd694bcbfe4a64ae899f4b9a7cbdfe357c # v0.5.0
+        uses: arcuru/actions/.github/actions/setup-nix@7de91c34b315799ff3b9948a140c42ff8e7b7310 # v0.5.2
 
       - name: Lint
         run: |
